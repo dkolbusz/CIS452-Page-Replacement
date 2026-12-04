@@ -1,7 +1,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
-#include <iostream>
+#include <cstdlib>
 #include <sys/ptrace.h>
 #include <sys/types.h>
 #include <sys/user.h>
@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 int main() {
-    pid_t child = fork();
+    const pid_t child = fork();
 
     if (child == -1) {
         perror("fork");
@@ -22,6 +22,7 @@ int main() {
             _exit(1);
         }
 
+        // Stop so the parent can begin tracing.
         raise(SIGSTOP);
 
         char* args[] = {
@@ -42,11 +43,11 @@ int main() {
     }
 
     if (!WIFSTOPPED(status)) {
-        std::cerr << "Child did not stop as expected\n";
+        std::fprintf(stderr, "Child did not stop as expected\n");
         return 1;
     }
 
-    long page_size = sysconf(_SC_PAGESIZE);
+    const long page_size = sysconf(_SC_PAGESIZE);
     if (page_size <= 0) {
         perror("sysconf");
         return 1;
@@ -55,24 +56,24 @@ int main() {
     while (true) {
         user_regs_struct regs{};
 
-        // Read the registers while the child is stopped.
         if (ptrace(PTRACE_GETREGS, child, nullptr, &regs) == -1) {
             perror("PTRACE_GETREGS");
             break;
         }
 
-        // At this stop, RIP is the address of the next instruction.
-        std::uint64_t instruction_address =
+        // RIP identifies the instruction about to execute.
+        const std::uint64_t mem_addr =
             static_cast<std::uint64_t>(regs.rip);
 
-        std::uint64_t virtual_page =
-            instruction_address / static_cast<std::uint64_t>(page_size);
+        // Convert the virtual address to its virtual page number.
+        const std::uint64_t page_num =
+            mem_addr / static_cast<std::uint64_t>(page_size);
 
-        std::printf("Instruction address: 0x%llx  Page: 0x%llx\n",
-                    static_cast<unsigned long long>(instruction_address),
-                    static_cast<unsigned long long>(virtual_page));
+        std::printf("Instruction address: 0x%llx  Page: %llu\n",
+                    static_cast<unsigned long long>(mem_addr),
+                    static_cast<unsigned long long>(page_num));
 
-        // Execute exactly one instruction, then wait for the resulting stop.
+        // Execute one instruction, then wait for the next stop.
         if (ptrace(PTRACE_SINGLESTEP, child, nullptr, nullptr) == -1) {
             if (errno != ESRCH) {
                 perror("PTRACE_SINGLESTEP");
